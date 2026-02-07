@@ -47,12 +47,17 @@ class QueryAnalysis:
 
 class QueryRouter:
     """
-    查詢路由器
+    查詢路由器（M4 版本）
 
     分析使用者的自然語言查詢，決定：
     1. 查詢複雜度
     2. 查詢意圖
     3. 使用哪個 LLM 模型
+
+    M4 16GB 注意事項:
+    - Ollama 切換模型需要載入/卸載，有 5-10 秒延遲
+    - 為減少切換開銷，僅在「跨系統查詢」時使用主力模型
+    - 其餘查詢統一使用快速模型（llama3.1:8b）
     """
 
     # 跨系統關鍵詞（暗示需要 JOIN 多個系統）
@@ -166,7 +171,9 @@ class QueryRouter:
         entities = self._extract_entities(cleaned)
         intent = self._detect_intent(cleaned)
         complexity = self._assess_complexity(cleaned, intent, entities)
-        use_fast = complexity == QueryComplexity.SIMPLE
+        # M4 版本：僅在 COMPLEX 查詢時使用主力模型（減少模型切換開銷）
+        # GPU 版本原始邏輯: use_fast = complexity == QueryComplexity.SIMPLE
+        use_fast = complexity != QueryComplexity.COMPLEX
         confidence = self._calculate_confidence(cleaned, intent, complexity)
 
         analysis = QueryAnalysis(

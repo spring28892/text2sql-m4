@@ -1,8 +1,13 @@
 """
-LLM 模型管理器
+LLM 模型管理器（Mac Mini M4 版本）
 
-支援多種 LLM 後端：Ollama、vLLM、Azure OpenAI。
-提供統一介面進行文字生成。
+僅支援 Ollama 和 Azure OpenAI 兩種後端。
+vLLM 需要 NVIDIA CUDA，Apple Silicon 不支援，已移除。
+
+Apple Silicon 效能參考（M4 16GB）:
+- llama3.1:8b (4-bit):  ~20-25 tokens/sec
+- phi4:14b (4-bit):     ~12-18 tokens/sec
+- codellama:13b (4-bit): ~15-20 tokens/sec
 """
 
 from abc import ABC, abstractmethod
@@ -33,15 +38,22 @@ class BaseLLMClient(ABC):
 
 
 class OllamaClient(BaseLLMClient):
-    """Ollama LLM 客戶端"""
+    """
+    Ollama LLM 客戶端
+
+    在 Apple Silicon 上使用 Metal 加速推理。
+    Ollama 會自動管理模型的載入/卸載（16GB 記憶體下一次僅載入一個模型）。
+    """
 
     def __init__(self, settings: LLMSettings):
         self.base_url = settings.ollama_base_url
         self.default_model = settings.ollama_model_primary
+        # M4 推理較慢，延長 timeout
+        self.timeout = 180.0  # 3 分鐘（14B 模型可能需要較長時間）
 
     async def generate(self, prompt: str, model: str = None, **kwargs) -> str:
         model = model or self.default_model
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
             response = await client.post(
                 f"{self.base_url}/api/generate",
                 json={
@@ -50,8 +62,10 @@ class OllamaClient(BaseLLMClient):
                     "stream": False,
                     "options": {
                         "temperature": kwargs.get("temperature", 0.0),
-                        "num_predict": kwargs.get("max_tokens", 2048),
+                        "num_predict": kwargs.get("max_tokens", 1024),
                         "top_p": kwargs.get("top_p", 0.95),
+                        # M4 記憶體有限，限制 context window
+                        "num_ctx": kwargs.get("num_ctx", 4096),
                     },
                 },
             )
@@ -60,7 +74,7 @@ class OllamaClient(BaseLLMClient):
 
     def generate_sync(self, prompt: str, model: str = None, **kwargs) -> str:
         model = model or self.default_model
-        with httpx.Client(timeout=120.0) as client:
+        with httpx.Client(timeout=self.timeout) as client:
             response = client.post(
                 f"{self.base_url}/api/generate",
                 json={
@@ -69,8 +83,9 @@ class OllamaClient(BaseLLMClient):
                     "stream": False,
                     "options": {
                         "temperature": kwargs.get("temperature", 0.0),
-                        "num_predict": kwargs.get("max_tokens", 2048),
+                        "num_predict": kwargs.get("max_tokens", 1024),
                         "top_p": kwargs.get("top_p", 0.95),
+                        "num_ctx": kwargs.get("num_ctx", 4096),
                     },
                 },
             )
@@ -85,69 +100,41 @@ class OllamaClient(BaseLLMClient):
         except Exception:
             return False
 
-
-class VLLMClient(BaseLLMClient):
-    """vLLM OpenAI-compatible 客戶端"""
-
-    def __init__(self, settings: LLMSettings):
-        self.base_url = settings.vllm_base_url
-        self.default_model = settings.vllm_model_primary
-
-    async def generate(self, prompt: str, model: str = None, **kwargs) -> str:
-        model = model or self.default_model
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post(
-                f"{self.base_url}/completions",
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "max_tokens": kwargs.get("max_tokens", 2048),
-                    "temperature": kwargs.get("temperature", 0.0),
-                    "top_p": kwargs.get("top_p", 0.95),
-                },
-            )
-            response.raise_for_status()
-            return response.json()["choices"][0]["text"]
-
-    def generate_sync(self, prompt: str, model: str = None, **kwargs) -> str:
-        model = model or self.default_model
-        with httpx.Client(timeout=120.0) as client:
-            response = client.post(
-                f"{self.base_url}/completions",
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "max_tokens": kwargs.get("max_tokens", 2048),
-                    "temperature": kwargs.get("temperature", 0.0),
-                    "top_p": kwargs.get("top_p", 0.95),
-                },
-            )
-            response.raise_for_status()
-            return response.json()["choices"][0]["text"]
-
-    def health_check(self) -> bool:
+    def list_models(self) -> list[str]:
+        """列出已安裝的模型"""
         try:
             with httpx.Client(timeout=5.0) as client:
-                response = client.get(f"{self.base_url}/models")
-                return response.status_code == 200
+                response = client.get(f"{self.base_url}/api/tags")
+                if response.status_code == 200:
+                    models = response.json().get("models", [])
+                    return [m["name"] for m in models]
         except Exception:
-            return False
+            pass
+        return []
+
+    def get_model_info(self, model: str) -> dict | None:
+        """取得模型資訊（含大小）"""
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                response = client.post(
+                    f"{self.base_url}/api/show",
+                    json={"name": model},
+                )
+                if response.status_code == 200:
+                    return response.json()
+        except Exception:
+            pass
+        return None
 
 
 class AzureOpenAIClient(BaseLLMClient):
-    """Azure OpenAI 客戶端（備用方案）"""
+    """Azure OpenAI 客戶端（雲端備用方案）"""
 
     def __init__(self, settings: LLMSettings):
         self.endpoint = settings.azure_openai_endpoint
         self.api_key = settings.azure_openai_api_key
         self.deployment = settings.azure_openai_deployment
         self.api_version = settings.azure_openai_api_version
-
-    def _get_url(self) -> str:
-        return (
-            f"{self.endpoint}openai/deployments/{self.deployment}"
-            f"/completions?api-version={self.api_version}"
-        )
 
     def _get_chat_url(self) -> str:
         return (
@@ -211,10 +198,15 @@ class AzureOpenAIClient(BaseLLMClient):
 
 class LLMManager:
     """
-    LLM 管理器
+    LLM 管理器（M4 版本）
 
-    根據設定自動選擇後端，並提供統一的生成介面。
-    支援主力模型（精準）和快速模型（快速回應）的切換。
+    根據設定自動選擇後端（Ollama 或 Azure OpenAI）。
+    支援主力模型和快速模型的切換。
+
+    M4 16GB 注意事項:
+    - Ollama 會自動管理模型載入/卸載
+    - 切換模型時有 5-10 秒的載入延遲（首次）
+    - 建議盡量使用同一個模型以減少切換開銷
     """
 
     def __init__(self):
@@ -229,14 +221,16 @@ class LLMManager:
         if backend == "ollama":
             self._client = OllamaClient(self.settings)
             logger.info(f"LLM 後端: Ollama ({self.settings.ollama_base_url})")
-        elif backend == "vllm":
-            self._client = VLLMClient(self.settings)
-            logger.info(f"LLM 後端: vLLM ({self.settings.vllm_base_url})")
+            logger.info(f"  主力模型: {self.settings.ollama_model_primary}")
+            logger.info(f"  快速模型: {self.settings.ollama_model_fast}")
         elif backend == "azure_openai":
             self._client = AzureOpenAIClient(self.settings)
             logger.info(f"LLM 後端: Azure OpenAI ({self.settings.azure_openai_endpoint})")
         else:
-            raise ValueError(f"不支援的 LLM 後端: {backend}")
+            raise ValueError(
+                f"不支援的 LLM 後端: {backend}。"
+                f"Mac Mini M4 僅支援 'ollama' 或 'azure_openai'"
+            )
 
     @property
     def client(self) -> BaseLLMClient:
@@ -254,6 +248,7 @@ class LLMManager:
             提示詞
         use_fast_model : bool
             是否使用快速模型（適用於簡單查詢）
+            注意：在 M4 上切換模型有延遲，路由器會盡量減少切換
         """
         model = self.settings.fast_model if use_fast_model else self.settings.primary_model
         logger.debug(f"使用模型: {model} (fast={use_fast_model})")
@@ -277,13 +272,20 @@ class LLMManager:
             包含後端名稱、狀態、模型資訊
         """
         is_healthy = self._client.health_check()
-        return {
+        result = {
             "backend": self.settings.llm_backend,
+            "platform": "Apple Silicon (M4)",
             "status": "healthy" if is_healthy else "unhealthy",
             "primary_model": self.settings.primary_model,
             "fast_model": self.settings.fast_model,
             "base_url": self.settings.base_url,
         }
+
+        # 如果是 Ollama，額外列出已安裝的模型
+        if isinstance(self._client, OllamaClient) and is_healthy:
+            result["installed_models"] = self._client.list_models()
+
+        return result
 
 
 # 全域 LLM 管理器（單例模式）

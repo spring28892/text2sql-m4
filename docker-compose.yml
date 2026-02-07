@@ -1,12 +1,19 @@
 # =============================================
 # 社工資料查詢平台 - Docker Compose 配置
 # =============================================
-# 包含以下服務:
-#   - app: Streamlit Web 應用
-#   - ollama: Ollama LLM 推理服務
+# 版本: Mac Mini M4 16GB (Apple Silicon)
+#
+# 注意: Apple Silicon Docker 不支援 NVIDIA GPU passthrough
+# Ollama 建議直接在 host 上運行以獲得 Metal 加速
 #
 # 使用方式:
+#   # 方案 A (推薦): Ollama 在 host，僅 Docker 化 Streamlit
+#   ollama serve                    # 先在 host 啟動 Ollama
+#   docker-compose up -d app        # 僅啟動 app 服務
+#
+#   # 方案 B: 全部 Docker 化（Ollama 無 GPU 加速，會比較慢）
 #   docker-compose up -d
+#
 #   docker-compose logs -f app
 #   docker-compose down
 
@@ -29,18 +36,20 @@ services:
       - DB_NAME=${DB_NAME:-social_welfare_dw}
       - DB_USER=${DB_USER:-readonly_user}
       - DB_PASSWORD=${DB_PASSWORD}
-      - DB_DRIVER=ODBC Driver 17 for SQL Server
+      - DB_DRIVER=ODBC Driver 18 for SQL Server
       # LLM 設定
+      # 如果 Ollama 在 host 上運行，使用 host.docker.internal
+      # 如果使用下方的 ollama 容器，使用 http://ollama:11434
       - LLM_BACKEND=${LLM_BACKEND:-ollama}
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - OLLAMA_MODEL_PRIMARY=${OLLAMA_MODEL_PRIMARY:-llama3.1:8b}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL_PRIMARY=${OLLAMA_MODEL_PRIMARY:-phi4:14b}
       - OLLAMA_MODEL_FAST=${OLLAMA_MODEL_FAST:-llama3.1:8b}
       # Vanna 設定
       - VANNA_MODEL_NAME=social_welfare_tw
       - CHROMA_PERSIST_DIR=/app/data/chromadb
-      # 安全設定
-      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-10000}
-      - SQL_TIMEOUT_SECONDS=${SQL_TIMEOUT_SECONDS:-60}
+      # 安全設定 (M4 降低上限)
+      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-5000}
+      - SQL_TIMEOUT_SECONDS=${SQL_TIMEOUT_SECONDS:-90}
       - ENABLE_QUERY_LOGGING=true
       # 日誌
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
@@ -48,13 +57,12 @@ services:
     volumes:
       - chromadb_data:/app/data/chromadb
       - app_logs:/app/logs
-    depends_on:
-      ollama:
-        condition: service_started
     networks:
       - text2sql-network
 
-  # --- Ollama LLM 推理服務 ---
+  # --- Ollama LLM 推理服務（選用） ---
+  # 注意: 在 Docker 中 Ollama 無法使用 Metal GPU 加速
+  # 建議直接在 macOS host 上運行 Ollama 以獲得最佳效能
   ollama:
     image: ollama/ollama:latest
     container_name: text2sql-ollama
@@ -63,16 +71,12 @@ services:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
-    # GPU 支援 (需要 NVIDIA Container Toolkit)
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    # Apple Silicon: 不需要 GPU 設定（無 NVIDIA）
+    # Docker 中的 Ollama 會使用 CPU 推理（較慢）
     networks:
       - text2sql-network
+    profiles:
+      - with-ollama  # 僅在 --profile with-ollama 時啟動
 
 # --- 持久化磁碟區 ---
 volumes:

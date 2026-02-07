@@ -1,7 +1,11 @@
 """
-全域設定模組
+全域設定模組（Mac Mini M4 16GB 版本）
 
 從 .env 檔案與環境變數讀取設定，並透過 Pydantic 進行驗證。
+針對 Apple Silicon 環境最佳化：
+- 移除 vLLM 相關設定（不支援 CUDA）
+- 預設模型調整為 M4 可運行的尺寸（≤ 14B）
+- 降低記憶體使用量相關參數
 """
 
 from pathlib import Path
@@ -24,7 +28,8 @@ class DatabaseSettings(BaseSettings):
     name: str = "social_welfare_dw"
     user: str = "readonly_user"
     password: str = ""
-    driver: str = "ODBC Driver 17 for SQL Server"
+    # macOS 預設使用 ODBC Driver 18
+    driver: str = "ODBC Driver 18 for SQL Server"
 
     @property
     def connection_string(self) -> str:
@@ -48,24 +53,24 @@ class DatabaseSettings(BaseSettings):
 
 
 class LLMSettings(BaseSettings):
-    """LLM 模型設定"""
+    """
+    LLM 模型設定（M4 版本）
+
+    僅支援 Ollama 和 Azure OpenAI。
+    vLLM 需要 NVIDIA CUDA，Apple Silicon 不支援。
+    """
 
     model_config = SettingsConfigDict(env_prefix="")
 
-    # LLM 後端選擇
-    llm_backend: Literal["ollama", "vllm", "azure_openai"] = "ollama"
+    # LLM 後端選擇（M4 僅支援 ollama 或 azure_openai）
+    llm_backend: Literal["ollama", "azure_openai"] = "ollama"
 
-    # Ollama 設定
+    # Ollama 設定（M4 16GB 適用模型）
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model_primary: str = "sqlcoder:70b"
-    ollama_model_fast: str = "sqlcoder:15b"
+    ollama_model_primary: str = "phi4:14b"      # 主力: Phi-4 14B (~9GB)
+    ollama_model_fast: str = "llama3.1:8b"       # 快速: Llama 3.1 8B (~5GB)
 
-    # vLLM 設定
-    vllm_base_url: str = "http://localhost:8000/v1"
-    vllm_model_primary: str = "defog/sqlcoder-70b-alpha"
-    vllm_model_fast: str = "defog/sqlcoder-15b-alpha"
-
-    # Azure OpenAI 設定（備用方案）
+    # Azure OpenAI 設定（備用雲端方案）
     azure_openai_endpoint: str = ""
     azure_openai_api_key: str = ""
     azure_openai_deployment: str = "gpt-4o"
@@ -76,8 +81,6 @@ class LLMSettings(BaseSettings):
         """取得主力模型名稱"""
         if self.llm_backend == "ollama":
             return self.ollama_model_primary
-        elif self.llm_backend == "vllm":
-            return self.vllm_model_primary
         else:
             return self.azure_openai_deployment
 
@@ -86,8 +89,6 @@ class LLMSettings(BaseSettings):
         """取得快速模型名稱"""
         if self.llm_backend == "ollama":
             return self.ollama_model_fast
-        elif self.llm_backend == "vllm":
-            return self.vllm_model_fast
         else:
             return self.azure_openai_deployment
 
@@ -96,8 +97,6 @@ class LLMSettings(BaseSettings):
         """取得 LLM API Base URL"""
         if self.llm_backend == "ollama":
             return self.ollama_base_url
-        elif self.llm_backend == "vllm":
-            return self.vllm_base_url
         else:
             return self.azure_openai_endpoint
 
@@ -128,12 +127,14 @@ class AppSettings(BaseSettings):
 
 
 class SecuritySettings(BaseSettings):
-    """安全設定"""
+    """安全設定（M4 版本降低記憶體使用）"""
 
     model_config = SettingsConfigDict(env_prefix="")
 
-    max_query_rows: int = Field(default=10000, alias="MAX_QUERY_ROWS")
-    sql_timeout_seconds: int = Field(default=60, alias="SQL_TIMEOUT_SECONDS")
+    # M4 16GB 降低查詢上限以節省記憶體
+    max_query_rows: int = Field(default=5000, alias="MAX_QUERY_ROWS")
+    # M4 推理較慢，延長逾時
+    sql_timeout_seconds: int = Field(default=90, alias="SQL_TIMEOUT_SECONDS")
     enable_query_logging: bool = Field(default=True, alias="ENABLE_QUERY_LOGGING")
 
 

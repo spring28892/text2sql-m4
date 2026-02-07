@@ -1,10 +1,15 @@
 """
-Vanna.ai 設定與整合模組
+Vanna.ai 設定與整合模組（Mac Mini M4 版本）
 
 整合 Vanna.ai Text-to-SQL 框架，支援：
 - ChromaDB 向量資料庫（RAG 儲存）
-- 多種 LLM 後端（Ollama / vLLM / Azure OpenAI）
+- Ollama LLM 後端（Apple Silicon Metal 加速）
+- Azure OpenAI 備用方案
 - SQL Server 連線
+
+M4 16GB 最佳化:
+- 預設使用較小的 context window (4096 tokens)
+- 圖表生成失敗時 gracefully fallback（節省推理資源）
 """
 
 from pathlib import Path
@@ -21,10 +26,10 @@ from config.settings import get_settings
 
 class SocialWelfareVanna(ChromaDB_VectorStore, VannaOllama):
     """
-    社工資料查詢 Vanna 實例
+    社工資料查詢 Vanna 實例（M4 版本）
 
     繼承 ChromaDB（向量儲存）+ Ollama（LLM 後端）。
-    若使用 vLLM，由於 vLLM 相容 OpenAI API，可改繼承 OpenAI_Chat。
+    針對 M4 16GB 最佳化 context window 和生成參數。
     """
 
     def __init__(self, config=None):
@@ -35,10 +40,14 @@ class SocialWelfareVanna(ChromaDB_VectorStore, VannaOllama):
             "path": settings.chroma.persist_dir,
         }
 
-        # Ollama 設定
+        # Ollama 設定（M4 最佳化參數）
         ollama_config = {
             "model": settings.llm.ollama_model_primary,
             "ollama_host": settings.llm.ollama_base_url,
+            # M4 16GB 記憶體有限，限制 context window
+            "num_ctx": 4096,
+            # 降低最大生成 token 數（SQL 通常不需要太長）
+            "num_predict": 1024,
         }
 
         # 合併設定
@@ -51,9 +60,10 @@ class SocialWelfareVanna(ChromaDB_VectorStore, VannaOllama):
         VannaOllama.__init__(self, config=merged_config)
 
         logger.info(
-            f"Vanna 初始化完成 - "
+            f"Vanna 初始化完成 (M4 模式) - "
             f"LLM: {settings.llm.ollama_model_primary}, "
-            f"ChromaDB: {settings.chroma.persist_dir}"
+            f"ChromaDB: {settings.chroma.persist_dir}, "
+            f"Context: 4096 tokens"
         )
 
 
