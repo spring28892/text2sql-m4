@@ -1,0 +1,89 @@
+# =============================================
+# 社工資料查詢平台 - Docker Compose 配置
+# =============================================
+# 包含以下服務:
+#   - app: Streamlit Web 應用
+#   - ollama: Ollama LLM 推理服務
+#
+# 使用方式:
+#   docker-compose up -d
+#   docker-compose logs -f app
+#   docker-compose down
+
+version: "3.8"
+
+services:
+  # --- Streamlit 應用程式 ---
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: text2sql-app
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8501}:8501"
+    environment:
+      # 資料庫連線
+      - DB_HOST=${DB_HOST:-host.docker.internal}
+      - DB_PORT=${DB_PORT:-1433}
+      - DB_NAME=${DB_NAME:-social_welfare_dw}
+      - DB_USER=${DB_USER:-readonly_user}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - DB_DRIVER=ODBC Driver 17 for SQL Server
+      # LLM 設定
+      - LLM_BACKEND=${LLM_BACKEND:-ollama}
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_MODEL_PRIMARY=${OLLAMA_MODEL_PRIMARY:-llama3.1:8b}
+      - OLLAMA_MODEL_FAST=${OLLAMA_MODEL_FAST:-llama3.1:8b}
+      # Vanna 設定
+      - VANNA_MODEL_NAME=social_welfare_tw
+      - CHROMA_PERSIST_DIR=/app/data/chromadb
+      # 安全設定
+      - MAX_QUERY_ROWS=${MAX_QUERY_ROWS:-10000}
+      - SQL_TIMEOUT_SECONDS=${SQL_TIMEOUT_SECONDS:-60}
+      - ENABLE_QUERY_LOGGING=true
+      # 日誌
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_DIR=/app/logs
+    volumes:
+      - chromadb_data:/app/data/chromadb
+      - app_logs:/app/logs
+    depends_on:
+      ollama:
+        condition: service_started
+    networks:
+      - text2sql-network
+
+  # --- Ollama LLM 推理服務 ---
+  ollama:
+    image: ollama/ollama:latest
+    container_name: text2sql-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    # GPU 支援 (需要 NVIDIA Container Toolkit)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - text2sql-network
+
+# --- 持久化磁碟區 ---
+volumes:
+  chromadb_data:
+    driver: local
+  ollama_data:
+    driver: local
+  app_logs:
+    driver: local
+
+# --- 網路 ---
+networks:
+  text2sql-network:
+    driver: bridge

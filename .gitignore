@@ -1,0 +1,49 @@
+# =============================================
+# Git 忽略清單
+# =============================================
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# --- 虛擬環境 ---
+venv/
+.venv/
+env/
+
+# --- 環境變數（含敏感資訊）---
+.env
+.env.local
+.env.production
+
+# --- 資料目錄 ---
+data/
+logs/
+
+# --- ChromaDB 向量資料庫 ---
+chromadb/
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+
+# --- 模型檔案（太大不適合版控）---
+*.bin
+*.gguf
+*.safetensors

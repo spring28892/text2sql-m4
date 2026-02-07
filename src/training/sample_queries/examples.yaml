@@ -1,0 +1,157 @@
+# =============================================
+# Text-to-SQL 訓練範例
+# =============================================
+# 格式: 每組包含 question (自然語言問題) 和 sql (對應的正確 T-SQL)
+# 請根據實際的資料表結構修改 SQL 中的表名和欄位名
+#
+# 使用方式:
+#   python scripts/train_vanna.py --examples src/training/sample_queries/examples.yaml
+
+# --- 簡單查詢 ---
+
+- id: Q001
+  category: 簡單查詢
+  system: 兒少安置管理
+  difficulty: easy
+  question: "目前安置中的兒少總共有多少人？"
+  sql: |
+    SELECT COUNT(*) AS 安置中人數
+    FROM 兒少安置紀錄
+    WHERE 離院日期 IS NULL
+
+- id: Q002
+  category: 篩選查詢
+  system: 兒少安置管理
+  difficulty: easy
+  question: "2026年1月台北市士林區的社福中心入住個案類型總共有哪幾類？"
+  sql: |
+    SELECT DISTINCT 安置類型, COUNT(*) AS 個案數
+    FROM 兒少安置紀錄
+    WHERE 縣市 = N'台北市'
+      AND 區域 = N'士林區'
+      AND 入住日期 >= '2026-01-01'
+      AND 入住日期 < '2026-02-01'
+    GROUP BY 安置類型
+    ORDER BY 個案數 DESC
+
+- id: Q003
+  category: 聚合統計
+  system: 機構管理
+  difficulty: medium
+  question: "新北市板橋區老人照顧機構的入住案例數跟出院案例數各是多少？"
+  sql: |
+    SELECT
+      COUNT(CASE WHEN 入住日期 IS NOT NULL THEN 1 END) AS 入住案例數,
+      COUNT(CASE WHEN 離院日期 IS NOT NULL THEN 1 END) AS 出院案例數
+    FROM 機構安置紀錄
+    WHERE 縣市 = N'新北市'
+      AND 區域 = N'板橋區'
+      AND 機構類型 = N'老人照顧機構'
+
+# --- 跨系統查詢 ---
+
+- id: Q004
+  category: 跨系統查詢
+  system: 跨系統
+  difficulty: hard
+  question: "hashed_id 為 'abc123def456' 的個案，總共接受多少不同系統提供的服務或金援？"
+  sql: |
+    SELECT
+      系統來源,
+      服務類型,
+      COUNT(*) AS 服務次數,
+      COALESCE(SUM(補助金額), 0) AS 總金額
+    FROM (
+      SELECT N'兒少安置' AS 系統來源, 安置類型 AS 服務類型, CAST(NULL AS DECIMAL(18,2)) AS 補助金額
+      FROM 兒少安置紀錄
+      WHERE hashed_id = 'abc123def456'
+      UNION ALL
+      SELECT N'脆弱家庭' AS 系統來源, 服務項目 AS 服務類型, 補助金額
+      FROM 脆弱家庭服務紀錄
+      WHERE hashed_id = 'abc123def456'
+      UNION ALL
+      SELECT N'身障服務' AS 系統來源, 服務項目 AS 服務類型, 補助金額
+      FROM 身障服務紀錄
+      WHERE hashed_id = 'abc123def456'
+    ) AS combined
+    GROUP BY 系統來源, 服務類型
+    ORDER BY 系統來源, 服務次數 DESC
+
+# --- 時間趨勢 ---
+
+- id: Q005
+  category: 時間趨勢
+  system: 脆弱家庭個案管理
+  difficulty: medium
+  question: "過去12個月，每個月新開案的脆弱家庭個案數量趨勢？"
+  sql: |
+    SELECT
+      FORMAT(開案日期, 'yyyy-MM') AS 月份,
+      COUNT(*) AS 新開案數
+    FROM 脆弱家庭個案
+    WHERE 開案日期 >= DATEADD(MONTH, -12, GETDATE())
+    GROUP BY FORMAT(開案日期, 'yyyy-MM')
+    ORDER BY 月份
+
+- id: Q006
+  category: 排名統計
+  system: 身心障礙個案管理
+  difficulty: easy
+  question: "哪個縣市的身心障礙個案數量最多？列出前10名"
+  sql: |
+    SELECT TOP 10
+      縣市,
+      COUNT(*) AS 個案數
+    FROM 身障個案基本資料
+    GROUP BY 縣市
+    ORDER BY 個案數 DESC
+
+# --- 比較分析 ---
+
+- id: Q007
+  category: 比較分析
+  system: 兒少安置管理
+  difficulty: medium
+  question: "台北市各區的兒少安置個案數比較"
+  sql: |
+    SELECT
+      區域,
+      COUNT(*) AS 個案數,
+      COUNT(CASE WHEN 離院日期 IS NULL THEN 1 END) AS 目前安置中,
+      COUNT(CASE WHEN 離院日期 IS NOT NULL THEN 1 END) AS 已離院
+    FROM 兒少安置紀錄
+    WHERE 縣市 = N'台北市'
+    GROUP BY 區域
+    ORDER BY 個案數 DESC
+
+- id: Q008
+  category: 個案追蹤
+  system: 跨系統
+  difficulty: hard
+  question: "hashed_id 為 'xyz789' 的個案，在各系統的服務時間軸為何？"
+  sql: |
+    SELECT
+      系統來源,
+      服務類型,
+      開始日期,
+      結束日期,
+      DATEDIFF(DAY, 開始日期, ISNULL(結束日期, GETDATE())) AS 服務天數
+    FROM (
+      SELECT N'兒少安置' AS 系統來源, 安置類型 AS 服務類型, 入住日期 AS 開始日期, 離院日期 AS 結束日期
+      FROM 兒少安置紀錄
+      WHERE hashed_id = 'xyz789'
+      UNION ALL
+      SELECT N'脆弱家庭', 服務項目, 服務開始日, 服務結束日
+      FROM 脆弱家庭服務紀錄
+      WHERE hashed_id = 'xyz789'
+      UNION ALL
+      SELECT N'身障服務', 服務項目, 服務開始日, 服務結束日
+      FROM 身障服務紀錄
+      WHERE hashed_id = 'xyz789'
+    ) AS timeline
+    ORDER BY 開始日期
+
+# =============================================
+# 注意：以上 SQL 中的表名和欄位名為範例
+# 請根據實際 Data Warehouse 的 Schema 進行修改
+# =============================================
